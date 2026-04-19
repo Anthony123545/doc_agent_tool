@@ -19,6 +19,7 @@ class ModeratorAgent(BaseAgent):
         qe_raw: str,
         pm_raw: str,
         ca_raw: str,
+        stream: bool = False,
     ) -> list[Document]:
         """将三位专家的提案合并为一份去重清单"""
         user_msg = prompts.merge_user_prompt(
@@ -29,7 +30,8 @@ class ModeratorAgent(BaseAgent):
         )
 
         llm_output = self.call_llm(
-            state, prompts.MERGE_SYSTEM, user_msg, format=MERGE_SCHEMA,
+            state, prompts.MERGE_SYSTEM, user_msg,
+            format=MERGE_SCHEMA, stream=stream,
         )
 
         try:
@@ -61,6 +63,7 @@ class ModeratorAgent(BaseAgent):
         qe_raw: str,
         pm_raw: str,
         ca_raw: str,
+        stream: bool = False,
     ) -> dict:
         """汇总三位评审意见，返回 {decision, summary, modifications}"""
         doc_summary = format_documents(state.documents)
@@ -73,7 +76,8 @@ class ModeratorAgent(BaseAgent):
         )
 
         llm_output = self.call_llm(
-            state, prompts.SYSTEM, user_msg, format=MODERATOR_SCHEMA,
+            state, prompts.SYSTEM, user_msg,
+            format=MODERATOR_SCHEMA, stream=stream,
         )
 
         try:

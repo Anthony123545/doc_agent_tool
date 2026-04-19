@@ -4,6 +4,8 @@ import os
 import re
 import subprocess
 
+from doc_agent.ui import console
+
 
 def read_docx(filepath: str, max_lines: int = 200) -> str | None:
     """用 officecli 读取 .docx 文件，返回纯文本内容"""
@@ -43,7 +45,7 @@ def scan_docs(directory: str) -> dict[str, str]:
 
     for filepath in docx_files:
         filename = os.path.relpath(filepath, directory)
-        print(f"  读取: {filename}")
+        console.print(f"  [dim]读取:[/] {filename}")
         content = read_docx(filepath)
         if content:
             docs[filename] = content

@@ -106,6 +106,16 @@ echo "需要开发一套舰载雷达信号处理系统" | uv run doc-agent
 | `deepseek-r1:32b` | 32B | 强 | 复杂推理 |
 | `qwen2.5:14b` | 14B | 较强 | 速度与质量平衡 |
 
+## 运行记录
+
+每次运行自动保存完整记录到 `runs/` 目录，文件名格式 `run_YYYYMMDD_HHMMSS.json`。
+
+记录内容包括：
+- 项目描述、起止时间
+- 最终文档清单（名称、理由、引用、优先级）
+- 完整辩论过程（每轮评审意见、主持人汇总、修改操作）
+- LLM 调用日志及 Token 用量统计
+
 ## 技术架构
 
 ### 纯辩论式决策
@@ -139,6 +149,7 @@ doc_agent_tool/
 │       ├── models.py                  # 数据模型
 │       ├── pipeline.py                # 纯辩论式 Pipeline 编排
 │       ├── cli.py                     # CLI 入口（交互/参数/管道）
+│       ├── export.py                  # 运行记录导出（JSON）
 │       ├── llm/
 │       │   ├── client.py              # Ollama API 客户端（支持 JSON Schema）
 │       │   └── parser.py              # JSON 解析工具
@@ -157,6 +168,7 @@ doc_agent_tool/
 │           ├── reviewer.py            # 评审 Prompt（三角色提案 + 评审）
 │           ├── moderator.py           # 主持人 Prompt（合并 + 汇总）
 │           └── revision.py            # 修正 Prompt
+├── runs/                              # 运行记录（自动生成，已 gitignore）
 ├── docs/                              # 文档资料
 │   └── 文档Agent工作流程.pptx
 ├── [公开]质量文档/                     # 质量管理体系程序文件

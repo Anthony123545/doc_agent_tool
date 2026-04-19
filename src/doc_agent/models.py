@@ -55,3 +55,5 @@ class PipelineState:
     documents: list[Document] = field(default_factory=list)
     debate_rounds: list[DebateRound] = field(default_factory=list)
     agent_log: list[AgentLog] = field(default_factory=list)
+    start_time: str = ""
+    end_time: str = ""

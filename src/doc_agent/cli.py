@@ -2,99 +2,134 @@
 
 import sys
 
+from rich.panel import Panel
+from rich.table import Table
+
+from doc_agent.export import save_run
 from doc_agent.models import PipelineState
 from doc_agent.pipeline import run_pipeline
+from doc_agent.ui import AGENT_STYLES, PRIORITY_STYLES, console
 
 
 def display_result(state: PipelineState) -> None:
     """格式化展示最终结果"""
-    print("\n" + "=" * 70)
-    print("  最终文档清单")
-    print("=" * 70)
-
     docs = sorted(state.documents, key=lambda x: x.priority)
     if not docs:
-        print("\n  （无文档）")
+        console.print("\n  [dim]（无文档）[/]")
         return
 
-    print(f"\n  需要编制的文档（共 {len(docs)} 份）:")
-    print("  " + "-" * 66)
-
-    current_priority = None
-    priority_labels = {1: "优先编制", 2: "中期编制", 3: "后期编制"}
+    # ── 文档清单表格 ──
+    table = Table(
+        title=f"最终文档清单（共 {len(docs)} 份）",
+        show_header=True,
+        header_style="bold",
+        title_style="bold",
+        padding=(0, 1),
+        expand=True,
+    )
+    table.add_column("#", justify="right", style="dim", width=3)
+    table.add_column("文档名称", style="bold", no_wrap=True)
+    table.add_column("优先级", justify="center", width=8)
+    table.add_column("详情")
 
     for i, doc in enumerate(docs, 1):
-        if doc.priority != current_priority:
-            current_priority = doc.priority
-            label = priority_labels.get(doc.priority, f"优先级 {doc.priority}")
-            print(f"\n  [ {label} ]")
-
-        print(f"\n    [{i}] {doc.name}")
+        label, color = PRIORITY_STYLES.get(doc.priority, (f"P{doc.priority}", ""))
+        detail_parts = []
         if doc.reason:
-            print(f"        理由: {doc.reason}")
+            detail_parts.append(doc.reason)
         if doc.citation:
-            print(f"        原文: \u201c{doc.citation}\u201d")
+            detail_parts.append(f"[dim]引用: \u201c{doc.citation}\u201d[/]")
         if doc.source:
-            print(f"        依据: {doc.source}")
+            detail_parts.append(f"[cyan]依据: {doc.source}[/]")
+        detail = "\n".join(detail_parts)
+        table.add_row(str(i), doc.name, f"[{color}]{label}[/]", detail)
 
-    print("\n  " + "-" * 66)
+    console.print()
+    console.print(table)
 
-    # 展示辩论记录
+    # ── 辩论记录 ──
     if state.debate_rounds:
-        print("\n" + "=" * 70)
-        print("  评审辩论记录")
-        print("=" * 70)
+        console.print()
+        console.rule("[bold]评审辩论记录[/]")
 
         for debate_round in state.debate_rounds:
-            print(f"\n  --- 第{debate_round.round_number}轮 ---")
+            lines = []
 
-            # 按评审角色分组展示
             by_reviewer: dict[str, list] = {}
             for c in debate_round.comments:
                 by_reviewer.setdefault(c.reviewer, []).append(c)
 
             for reviewer, comments in by_reviewer.items():
-                print(f"\n  [{reviewer}]")
+                style = AGENT_STYLES.get(reviewer, "bold")
+                lines.append(f"[{style}]{reviewer}[/]")
                 for c in comments:
                     if c.doc_name:
-                        opinion_str = f"    {c.doc_name}: {c.opinion}"
+                        opinion_str = f"  {c.doc_name}: {c.opinion}"
                         if c.comment:
-                            opinion_str += f" - {c.comment}"
-                        print(opinion_str)
+                            opinion_str += f" — {c.comment}"
+                        lines.append(opinion_str)
                     elif c.comment:
-                        print(f"    总体: {c.comment[:150]}")
+                        lines.append(f"  总体: {c.comment[:150]}")
+                lines.append("")
 
             if debate_round.moderator_summary:
-                print(f"\n  [主持人总结]")
-                print(f"    {debate_round.moderator_summary[:300]}")
-                print(f"    决定: {debate_round.decision}")
+                lines.append(f"[bold blue]主持人总结[/]")
+                lines.append(f"  {debate_round.moderator_summary[:300]}")
+                lines.append(f"  决定: [bold]{debate_round.decision}[/]")
 
             if debate_round.changes_made:
-                print(f"    执行修改: {', '.join(debate_round.changes_made)}")
+                lines.append(
+                    f"  执行修改: {', '.join(debate_round.changes_made)}"
+                )
 
-    # LLM 调用统计
-    print(f"\n  LLM 调用次数: {len(state.agent_log)}")
+            console.print(Panel(
+                "\n".join(lines),
+                title=f"第{debate_round.round_number}轮",
+                border_style="dim",
+            ))
+
+    # ── 统计 ──
+    console.print()
+    total_calls = len(state.agent_log)
     total_prompt = sum(l.tokens_prompt for l in state.agent_log)
     total_comp = sum(l.tokens_completion for l in state.agent_log)
+    parts = [f"LLM 调用 [bold]{total_calls}[/] 次"]
     if total_prompt or total_comp:
-        print(f"  Token 用量: 输入 {total_prompt:,} + 输出 {total_comp:,}")
-    print()
+        parts.append(f"Token: [cyan]{total_prompt:,}[/] 输入 + [green]{total_comp:,}[/] 输出")
+    if state.start_time and state.end_time:
+        from datetime import datetime
+        t0 = datetime.fromisoformat(state.start_time)
+        t1 = datetime.fromisoformat(state.end_time)
+        elapsed = (t1 - t0).total_seconds()
+        m, s = divmod(int(elapsed), 60)
+        parts.append(f"耗时 [bold]{m}分{s}秒[/]")
+    console.print(f"  {'  |  '.join(parts)}")
+    console.print()
+
+
+def _save_and_print(state: PipelineState) -> None:
+    """保存运行记录并打印路径"""
+    filepath = save_run(state)
+    console.print(f"  [dim]运行记录已保存: {filepath}[/]")
 
 
 def main():
-    print("=" * 70)
-    print("  文档 Agent — 纯辩论式分析系统")
-    print("  流程: 专家提案 → 合并 → 引用查找 → 辩论至共识")
-    print("=" * 70)
+    console.print(Panel.fit(
+        "[bold]文档 Agent[/] — 纯辩论式分析系统\n"
+        "[dim]专家提案 → 合并 → 引用查找 → 辩论至共识[/]",
+        border_style="blue",
+        padding=(1, 4),
+    ))
 
     # 管道模式
     if not sys.stdin.isatty():
         project_desc = sys.stdin.read().strip()
         if not project_desc:
-            print("[错误] 未提供项目描述。")
+            console.print("[red]未提供项目描述。[/]")
             return
         state = run_pipeline(project_desc)
         display_result(state)
+        _save_and_print(state)
         return
 
     # 命令行参数模式
@@ -102,31 +137,33 @@ def main():
         project_desc = ' '.join(sys.argv[1:])
         state = run_pipeline(project_desc)
         display_result(state)
+        _save_and_print(state)
         return
 
     # 交互模式
-    print("\n请输入项目描述（输入 q 退出）:")
-    print("=" * 70)
+    console.print("\n请输入项目描述（输入 q 退出）:")
+    console.rule()
 
     while True:
-        print()
+        console.print()
         try:
             project_desc = input("项目描述> ").strip()
         except (EOFError, KeyboardInterrupt):
-            print("\n退出。")
+            console.print("\n退出。")
             break
 
         if not project_desc:
             continue
         if project_desc.lower() in ('q', 'quit', 'exit'):
-            print("退出。")
+            console.print("退出。")
             break
 
         state = run_pipeline(project_desc)
         display_result(state)
+        _save_and_print(state)
 
-        print("=" * 70)
-        print("继续输入新的项目描述，或输入 q 退出:")
+        console.rule()
+        console.print("继续输入新的项目描述，或输入 q 退出:")
 
 
 if __name__ == "__main__":

@@ -22,19 +22,18 @@ class CitationAgent(BaseAgent):
         """为所有文档查找引用"""
         return self.run_for_docs(state, state.documents)
 
-    def run_for_docs(self, state: PipelineState, docs: list) -> PipelineState:
+    def run_for_docs(
+        self, state: PipelineState, docs: list, on_progress=None,
+    ) -> PipelineState:
         """为指定文档列表查找引用"""
         sentence_index = build_sentence_index(state.docs_content)
 
         for i, doc in enumerate(docs):
-            print(f"  [{i+1}/{len(docs)}] {doc.name}")
-
-            # 方案1: LLM 查找
             success = self._llm_citation(state, doc)
-
-            # 方案2: 程序化兜底
             if not success:
                 self._programmatic_citation(doc, sentence_index)
+            if on_progress:
+                on_progress(i + 1, len(docs), doc.name)
 
         return state
 

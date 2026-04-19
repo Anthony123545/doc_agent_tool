@@ -4,7 +4,7 @@ version = "0.2.0"
 description = "多Agent辩论式质量文档分析系统"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["requests"]
+dependencies = ["requests", "rich"]
 
 [project.scripts]
 doc-agent = "doc_agent.cli:main"

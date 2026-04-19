@@ -75,23 +75,28 @@ class ReviewerAgent(BaseAgent):
         state: PipelineState,
         docs_text: str,
         history_names: str = "",
+        stream: bool = False,
     ) -> str:
         """独立提出文档清单，返回 raw JSON 字符串"""
         user_msg = prompts.propose_user_prompt(
             docs_text, state.project_description, history_names,
         )
         return self.call_llm(
-            state, self.propose_prompt, user_msg, format=PROPOSAL_SCHEMA,
+            state, self.propose_prompt, user_msg,
+            format=PROPOSAL_SCHEMA, stream=stream,
         )
 
-    def review(self, state: PipelineState) -> tuple[list[ReviewComment], str]:
+    def review(
+        self, state: PipelineState, stream: bool = False,
+    ) -> tuple[list[ReviewComment], str]:
         """评审当前文档清单"""
         doc_summary = format_documents(state.documents)
         user_msg = prompts.review_user_prompt(
             state.project_description, doc_summary,
         )
         llm_output = self.call_llm(
-            state, self.system_prompt, user_msg, format=REVIEW_SCHEMA,
+            state, self.system_prompt, user_msg,
+            format=REVIEW_SCHEMA, stream=stream,
         )
         comments = _parse_review(llm_output, self.name)
         return comments, llm_output

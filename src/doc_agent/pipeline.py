@@ -1,6 +1,15 @@
 """纯辩论式多Agent Pipeline 编排"""
 
 import os
+from datetime import datetime
+
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    SpinnerColumn,
+    TextColumn,
+)
 
 from doc_agent import config
 from doc_agent.agents.citation import CitationAgent
@@ -10,6 +19,7 @@ from doc_agent.agents.revision import RevisionAgent
 from doc_agent.document.reader import load_history_doc_names, scan_docs
 from doc_agent.models import DebateRound, PipelineState
 from doc_agent.prompts import reviewer as reviewer_prompts
+from doc_agent.ui import agent_label, console, info, ok, step_title, warn
 
 
 def _get_base_dir() -> str:
@@ -25,37 +35,59 @@ def _all_agreed(all_comments) -> bool:
     return True
 
 
+def _cite_with_progress(citation_agent, state, docs):
+    """带进度条的引用查找"""
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("  {task.description}"),
+        BarColumn(bar_width=30),
+        MofNCompleteColumn(),
+        console=console,
+        transient=True,
+    ) as progress:
+        task = progress.add_task("引用查找", total=len(docs))
+
+        def on_progress(idx, total, name):
+            progress.update(task, completed=idx, description=name)
+
+        state = citation_agent.run_for_docs(state, docs, on_progress=on_progress)
+    return state
+
+
 def run_pipeline(
     project_description: str,
     docs_dir: str | None = None,
 ) -> PipelineState:
     """执行完整的纯辩论式Pipeline"""
 
-    state = PipelineState(project_description=project_description)
+    state = PipelineState(
+        project_description=project_description,
+        start_time=datetime.now().isoformat(),
+    )
     base_dir = _get_base_dir()
 
     # ── Step 1: 读取文档 ──
-    print("\n[Step 1] 读取质量文档...")
+    step_title(1, "读取质量文档")
     if docs_dir is None:
         docs_dir = os.path.join(base_dir, "[公开]质量文档")
-    print(f"  目录: {docs_dir}")
+    info(f"目录: {docs_dir}")
     state.docs_content = scan_docs(docs_dir)
 
     template_dir = os.path.join(base_dir, "输出文档模板")
     if os.path.isdir(template_dir):
-        print(f"  补充读取模板: {template_dir}")
+        info(f"补充读取模板: {template_dir}")
         state.docs_content.update(scan_docs(template_dir))
 
     if not state.docs_content:
-        print("\n[错误] 未读取到任何 .docx 文件")
+        console.print("  [bold red]未读取到任何 .docx 文件[/]")
         return state
 
     history_dir = os.path.join(base_dir, "项目文档")
     state.history_doc_names = load_history_doc_names(history_dir)
     if state.history_doc_names:
-        print(f"  加载历史文档参考: {len(state.history_doc_names)} 份")
+        info(f"加载历史文档参考: {len(state.history_doc_names)} 份")
 
-    print(f"  共读取 {len(state.docs_content)} 份文档")
+    ok(f"共读取 [bold]{len(state.docs_content)}[/] 份文档")
 
     # 构建文档文本（供提案使用）
     doc_sections = []
@@ -67,8 +99,8 @@ def run_pipeline(
     history_names = "\u3001".join(state.history_doc_names) if state.history_doc_names else ""
 
     # ── Step 2: 三位专家各自独立提案 ──
-    print(f"\n[Step 2] 三位专家各自提出文档清单...")
-    print(f"  模型: {config.MODEL}")
+    step_title(2, "三位专家各自提出文档清单")
+    info(f"模型: {config.MODEL}")
 
     reviewers = [
         ReviewerAgent(
@@ -90,50 +122,60 @@ def run_pipeline(
 
     proposals = {}
     for reviewer in reviewers:
-        print(f"  {reviewer.name} 提案中...")
-        raw = reviewer.propose(state, docs_text, history_names)
+        raw = reviewer.propose(state, docs_text, history_names, stream=True)
+        ok(f"{agent_label(reviewer.name)} 提案完成")
         proposals[reviewer.name] = raw
 
     # ── Step 3: 主持人合并提案 ──
-    print(f"\n[Step 3] 主持人合并三份提案...")
+    step_title(3, "主持人合并提案")
     moderator = ModeratorAgent()
     documents = moderator.merge_proposals(
         state,
         qe_raw=proposals.get("质量工程师", ""),
         pm_raw=proposals.get("项目经理", ""),
         ca_raw=proposals.get("合规审查员", ""),
+        stream=True,
     )
 
     if not documents:
-        print("\n[错误] 未能生成文档清单")
+        console.print("  [bold red]未能生成文档清单[/]")
         return state
 
     state.documents = documents
-    print(f"  合并后 {len(documents)} 份文档")
+    ok(f"合并后 [bold]{len(documents)}[/] 份文档")
 
     # ── Step 4: 引用查找 ──
-    print(f"\n[Step 4] 查找原文引用（逐条LLM + 程序化兜底）...")
-    state = CitationAgent().run(state)
+    step_title(4, "查找原文引用")
+    citation_agent = CitationAgent()
+    state = _cite_with_progress(citation_agent, state, state.documents)
+    ok("引用查找完成")
 
     # ── Step 5: 辩论循环（直到全员共识） ──
     revision = RevisionAgent()
-    citation_agent = CitationAgent()
 
     for round_num in range(1, config.MAX_DEBATE_ROUNDS + 1):
-        print(f"\n[Step 5] 辩论评审 第{round_num}轮...")
+        step_title(5, f"辩论评审 第{round_num}轮")
 
         all_comments = []
         raw_reviews = {}
 
         for reviewer in reviewers:
-            print(f"  {reviewer.name} 评审中...")
-            comments, raw = reviewer.review(state)
+            comments, raw = reviewer.review(state, stream=True)
             all_comments.extend(comments)
             raw_reviews[reviewer.name] = raw
 
+            # 实时展示该评审员的意见概况
+            disagree = sum(
+                1 for c in comments if c.opinion and c.opinion != "同意"
+            )
+            if disagree == 0:
+                ok(f"{agent_label(reviewer.name)} [green]全部同意[/]")
+            else:
+                ok(f"{agent_label(reviewer.name)} {disagree} 项分歧")
+
         # 检查全员共识
         if _all_agreed(all_comments):
-            print(f"  全员共识达成！")
+            console.print(f"\n  [bold green]>>> 全员共识达成 <<<[/]")
             state.debate_rounds.append(DebateRound(
                 round_number=round_num,
                 comments=all_comments,
@@ -143,12 +185,13 @@ def run_pipeline(
             break
 
         # 主持人汇总分歧
-        print(f"  存在分歧，主持人汇总中...")
+        warn("存在分歧")
         summary = moderator.summarize(
             state,
             qe_raw=raw_reviews.get("质量工程师", ""),
             pm_raw=raw_reviews.get("项目经理", ""),
             ca_raw=raw_reviews.get("合规审查员", ""),
+            stream=True,
         )
 
         debate_round = DebateRound(
@@ -159,32 +202,35 @@ def run_pipeline(
         )
 
         if not summary["modifications"]:
-            print(f"  主持人未提出具体修改，以当前清单结束")
+            info("主持人未提出具体修改，以当前清单结束")
             debate_round.decision = "通过"
             state.debate_rounds.append(debate_round)
             break
 
+        ok(f"{agent_label('主持人')} 决定修改 [bold]{len(summary['modifications'])}[/] 项")
+
         # 执行修改
-        print(f"  执行修改（{len(summary['modifications'])}项）...")
         old_names = {d.name for d in state.documents}
-        state = revision.run(state, summary["modifications"])
+        state = revision.run(state, summary["modifications"], stream=True)
         debate_round.changes_made = [
             f"{m.get('操作', '')}: {m.get('文档名称', '')}"
             for m in summary["modifications"]
         ]
         state.debate_rounds.append(debate_round)
+        ok(f"修改完成，当前 [bold]{len(state.documents)}[/] 份文档")
 
         # 为新增文档补充引用
         new_docs = [d for d in state.documents if d.name not in old_names and not d.citation]
         if new_docs:
-            print(f"  为 {len(new_docs)} 份新增文档补充引用...")
-            state = citation_agent.run_for_docs(state, new_docs)
+            info(f"为 {len(new_docs)} 份新增文档补充引用...")
+            state = _cite_with_progress(citation_agent, state, new_docs)
+            ok("引用补充完成")
 
     else:
         # 达到安全上限
-        print(f"\n  [警告] 已达到 {config.MAX_DEBATE_ROUNDS} 轮安全上限，以当前清单结束")
+        warn(f"已达到 {config.MAX_DEBATE_ROUNDS} 轮安全上限，以当前清单结束")
 
     # ── 输出 ──
-    print(f"\n[完成] 最终结果")
+    state.end_time = datetime.now().isoformat()
 
     return state

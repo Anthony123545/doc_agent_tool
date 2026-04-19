@@ -6,6 +6,7 @@ from doc_agent.agents.base import BaseAgent
 from doc_agent.models import Document, PipelineState
 from doc_agent.prompts import revision as prompts
 from doc_agent.prompts.schemas import REVISION_SCHEMA
+from doc_agent.ui import ok
 
 
 class RevisionAgent(BaseAgent):
@@ -14,6 +15,7 @@ class RevisionAgent(BaseAgent):
 
     def run(
         self, state: PipelineState, modifications: list[dict],
+        stream: bool = False,
     ) -> PipelineState:
         if not modifications:
             return state
@@ -39,7 +41,8 @@ class RevisionAgent(BaseAgent):
 
         user_msg = prompts.user_prompt(current_str, mod_str)
         llm_output = self.call_llm(
-            state, prompts.SYSTEM, user_msg, format=REVISION_SCHEMA,
+            state, prompts.SYSTEM, user_msg,
+            format=REVISION_SCHEMA, stream=stream,
         )
 
         try:
@@ -72,6 +75,6 @@ class RevisionAgent(BaseAgent):
                     doc.citation = old.citation
                     doc.source = old.source
             state.documents = new_docs
-            print(f"  修正后 {len(new_docs)} 份文档")
+            ok(f"修正后 [bold]{len(new_docs)}[/] 份文档")
 
         return state
